@@ -1,1 +1,1 @@
-{"name":"word-odyssey-server","version":"0.5.0","type":"module","scripts":{"start":"node server.mjs"},"engines":{"node":">=20"}}
+{"name":"word-odyssey-server","version":"0.9.0","type":"module","scripts":{"start":"node server.mjs"},"engines":{"node":">=20"}}

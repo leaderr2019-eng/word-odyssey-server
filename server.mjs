@@ -1,3 +1,4 @@
+import {store,result} from './shop.mjs';
 import http from 'node:http';
 import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {readFile,writeFile,rename} from 'node:fs/promises';
@@ -5,6 +6,24 @@ const env=process.env, port=env.PORT||3000,file=env.DATA_FILE||'./data.json';
 const url=env.SUPABASE_URL?.trim().replace(/\/+$/,''),key=env.SUPABASE_SERVICE_ROLE_KEY?.trim();
 if(Boolean(url)!==Boolean(key)||(!url&&env.RENDER))throw Error('Missing Supabase configuration');
 const answers=JSON.parse(await readFile(new URL('./answers.json',import.meta.url)));
+const previous=JSON.parse(await readFile(new URL('./previous.json',import.meta.url)));
+const answerEdition=8;
+if(answers.length!==10000||answers.some(a=>!Array.isArray(a)||a.length<3||a.length>9||
+ new Set(a).size!==a.length||a.some(w=>typeof w!=='string'||!/^[А-Я]{3,8}$/.test(w))))
+ throw Error('Invalid campaign answers');
+if(Object.keys(previous).length!==347||Object.entries(previous).some(([k,v])=>!answers[k]||!/^[a-f0-9]{64}$/.test(v)))
+ throw Error('Invalid transition data');
+function matchesSolution(q){
+ const expected=answers[q.level], submitted=q.words;
+ if(q.edition!==undefined&&q.edition!==answerEdition)return false;
+ if(!Array.isArray(submitted)||expected.length!==submitted.length||
+  submitted.some(w=>typeof w!=='string'||!/^[А-Я]{3,8}$/.test(w))||
+  new Set(submitted).size!==submitted.length)return false;
+ if(expected.every(w=>submitted.includes(w)))return true;
+ // Only unversioned offline submissions from the previous release can use this fallback.
+ return q.edition===undefined && Object.hasOwn(previous,q.level) &&
+  hash([...submitted].sort().join('|'))===previous[q.level];
+}
 let db={players:{}};
 if(!url)try{db=JSON.parse(await readFile(file))}catch(e){if(e.code!=='ENOENT')throw e}
 const hash=s=>createHash('sha256').update(s).digest('hex');
@@ -47,7 +66,7 @@ async function settle(){
 const pub=p=>({id:p.id,name:p.name,avatar:p.avatar,score:p.score,weekly:p.week===week()?p.weekly:0,frame:p.season?.frame||0});
 function profile(p){
  let s=p.season||{};
- return {...pub(p),credit:s.credit||0,podiums:s.podiums||0,last:s.last||null,gift:s.gift||'',today:date().slice(0,10),rules:9}
+ return {...pub(p),credit:s.credit||0,podiums:s.podiums||0,last:s.last||null,gift:s.gift||'',today:date().slice(0,10),premium:s.premium===true,rules:9,answerEdition}
 }
 async function rankings(){
  const w=week();
@@ -75,11 +94,11 @@ function validate(s,p){
 const data=p=>({profile:profile(p),revision:p.revision,save:p.save});
 async function run(path,method,auth,b){
  const post=method==='POST';
- if(path==='/health')return {ok:true,version:'0.9.0',week:week(),storage:url?'supabase':'file',time:date()};
+ if(path==='/health')return {ok:true,version:'0.10.0',answerEdition,week:week(),storage:url?'supabase':'file',time:date()};
  await settle();
  if(path==='/ready'){
   if(url)await rest('wo_players?select=id,stamp,season&limit=1');
-  return {ok:true,version:'0.9.0',storage:url?'supabase':'file',read:true,levels:answers.length}
+  return {ok:true,version:'0.10.0',answerEdition,storage:url?'supabase':'file',read:true,levels:answers.length}
  }
  if(path==='/ranking'&&!post)return rankings();
  if(path==='/register'&&post){
@@ -93,6 +112,7 @@ async function run(path,method,auth,b){
  const p=await get(m[1]);
  if(!p||!timingSafeEqual(Buffer.from(p.token_hash),Buffer.from(hash(m[2]))))fail(401,'Unauthorized');
  const s=p.season??={};s.active=date();
+ if(path==='/shop'&&!post||path==='/shop/order'&&post)return store(path,p,b,rest);
  if(path==='/save'&&!post)return data(p);
  if(path==='/gift'&&post){
   const today=date().slice(0,10);
@@ -116,8 +136,7 @@ async function run(path,method,auth,b){
    if(!q||!count(q.level,answers.length-1)||q.level<Math.max(old,s.max||0)||q.level>=n||seen.has(q.level)){
     s.rejected=(s.rejected||0)+1;continue
    }
-   const expected=answers[q.level];
-   if(Array.isArray(q.words)&&expected.length===q.words.length&&expected.every(w=>q.words.includes(w))){
+   if(matchesSolution(q)){
     seen.add(q.level);p.score++;
     if(s.round?.id&&q.id===s.round.id&&s.round.level===q.level&&s.round.week===week()&&Date.now()-s.round.at>=1000){
      if(p.week!==week()){p.week=week();p.weekly=0}
@@ -151,6 +170,18 @@ http.createServer(async(req,res)=>{
   if(num>(path==='/register'?12:360))fail(429,'Too many requests');
   let buf=[],size=0;
   for await(const part of req){size+=part.length;if(size>250000)fail(413,'Too large');buf.push(part)}
+  if(path==='/robokassa/result'){
+   if(req.method!=='POST'||!/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers['content-type']||''))fail(415,'POST form required');
+   const reply=await serial(()=>result(Buffer.concat(buf).toString('utf8'),rest));
+   res.setHeader('Content-Type','text/plain; charset=utf-8');return res.end(reply)
+  }
+  if(path==='/robokassa/success'||path==='/robokassa/fail'){
+   const success=path.endsWith('/success');
+   res.setHeader('Content-Type','text/html; charset=utf-8');
+   res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
+   res.setHeader('Referrer-Policy','no-referrer');
+   return res.end('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Word Odyssey</title><body style="background:#103840;color:#fff4db;font:18px/1.6 system-ui;text-align:center;padding:12vh 8vw"><h1 style="color:#ffdc91">Word Odyssey</h1><p>'+(success?'Вернитесь в игру. Покупка появится после подтверждения от Robokassa.':'Оплата не завершена. Если средства списались, проверьте историю в игре перед повтором.')+'</p><p>Лавка → Премиум и монеты → Проверить покупки</p></body></html>')
+  }
   let b={};try{if(size)b=JSON.parse(Buffer.concat(buf).toString())}catch{fail(400,'Invalid JSON')}
   if(!b||typeof b!=='object')fail(400,'Invalid JSON');
   let data=await serial(()=>run(path,req.method,req.headers.authorization,b));res.end(JSON.stringify(data))

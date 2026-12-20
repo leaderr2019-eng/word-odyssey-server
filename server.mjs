@@ -1,3 +1,4 @@
+import {pikabu} from './pikabu.mjs';
 import {store,result} from './shop.mjs';
 import http from 'node:http';
 import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
@@ -94,11 +95,11 @@ function validate(s,p){
 const data=p=>({profile:profile(p),revision:p.revision,save:p.save});
 async function run(path,method,auth,b){
  const post=method==='POST';
- if(path==='/health')return {ok:true,version:'0.10.0',answerEdition,week:week(),storage:url?'supabase':'file',time:date()};
+ if(path==='/health')return {ok:true,version:'0.11.0',answerEdition,week:week(),storage:url?'supabase':'file',time:date()};
  await settle();
  if(path==='/ready'){
   if(url)await rest('wo_players?select=id,stamp,season&limit=1');
-  return {ok:true,version:'0.10.0',answerEdition,storage:url?'supabase':'file',read:true,levels:answers.length}
+  return {ok:true,version:'0.11.0',answerEdition,storage:url?'supabase':'file',read:true,levels:answers.length}
  }
  if(path==='/ranking'&&!post)return rankings();
  if(path==='/register'&&post){
@@ -112,6 +113,7 @@ async function run(path,method,auth,b){
  const p=await get(m[1]);
  if(!p||!timingSafeEqual(Buffer.from(p.token_hash),Buffer.from(hash(m[2]))))fail(401,'Unauthorized');
  const s=p.season??={};s.active=date();
+ if(post&&(path==='/pikabu/status'||path==='/pikabu/claim'))return pikabu(path,p,b,rest);
  if(path==='/shop'&&!post||path==='/shop/order'&&post)return store(path,p,b,rest);
  if(path==='/save'&&!post)return data(p);
  if(path==='/gift'&&post){

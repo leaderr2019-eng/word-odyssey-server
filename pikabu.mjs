@@ -31,3 +31,16 @@ export async function pikabu(path,p,b,rest){
  if(result?.success!==true)fail(409);
  return result
 }
+
+// Authentication is independent of the payment switch. No credentials in saves.
+export function signedPlayer(jwt){
+ const secret=process.env.PIKABU_SECRET;
+ if(!secret||!process.env.SUPABASE_URL)fail(503);
+ const u=verify(jwt,secret);
+ if(!valid(u.id)||u.isAuthorized!==true||'purchaseId' in u||'productId' in u)fail(403);
+ return u.id
+}
+export function identify(rest,pk_id,act='lookup',wo_id=null,details={}){
+ const params={pk_id,act,wo_id,display_name:null,portrait:null,credential_hash:null,initial_save:null,...details};
+ return rest('rpc/wo_pk_identity',{method:'POST',body:JSON.stringify(params)})
+}

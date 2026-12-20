@@ -1,4 +1,4 @@
-import {pikabu} from './pikabu.mjs';
+import {pikabu,signedPlayer,identify} from './pikabu.mjs';
 import {store,result} from './shop.mjs';
 import http from 'node:http';
 import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
@@ -95,11 +95,11 @@ function validate(s,p){
 const data=p=>({profile:profile(p),revision:p.revision,save:p.save});
 async function run(path,method,auth,b){
  const post=method==='POST';
- if(path==='/health')return {ok:true,version:'0.11.0',answerEdition,week:week(),storage:url?'supabase':'file',time:date()};
+ if(path==='/health')return {ok:true,version:'0.12.0',answerEdition,week:week(),storage:url?'supabase':'file',time:date()};
  await settle();
  if(path==='/ready'){
   if(url)await rest('wo_players?select=id,stamp,season&limit=1');
-  return {ok:true,version:'0.11.0',answerEdition,storage:url?'supabase':'file',read:true,levels:answers.length}
+  return {ok:true,version:'0.12.0',answerEdition,storage:url?'supabase':'file',read:true,levels:answers.length}
  }
  if(path==='/ranking'&&!post)return rankings();
  if(path==='/register'&&post){
@@ -108,10 +108,46 @@ async function run(path,method,auth,b){
   const p={id,token_hash:hash(token),name,avatar:['🌿','🦊','🦋','🦉'].includes(b.avatar)?b.avatar:'🌿',score:0,weekly:0,week:week(),revision:0,save:null,season:{active:date()}};
   await put(p,true);return {id,token,profile:profile(p)}
  }
+ if(post&&path==='/pikabu/profile'){
+  const uid=signedPlayer(b.player);
+  if(b.action==='lookup'){
+   const id=await identify(rest,uid);
+   if(!id)return {linked:false};
+   const loaded=await get(id);
+   if(!loaded)fail(503,'Profile not found');
+   return {linked:true,...data(loaded)}
+  }
+  if(b.action!=='create')fail(400,'Unknown action');
+  const name=typeof b.name==='string'?b.name.trim():'';
+  if(name.length<2||name.length>24||/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(name)||
+    !['🌿','🦊','🦋','🦉'].includes(b.avatar))fail(400,'Invalid nickname or avatar');
+  validate(b.save,{season:{credit:0}});
+  const id=randomBytes(16).toString('hex');
+  const made=await identify(rest,uid,'create',id,{display_name:name,portrait:b.avatar,
+    credential_hash:hash(randomBytes(32).toString('hex')),initial_save:b.save});
+  if(made!==id)fail(409,'Already linked');
+  return {linked:true,...data(await get(id))}
+ }
+ let p;
+ if(auth?.startsWith('Pikabu ')){
+  if(!['/save','/gift','/round','/pikabu/status','/pikabu/claim'].includes(path))fail(403,'Not available');
+  const uid=signedPlayer(auth.slice(7));
+  if(path.startsWith('/pikabu/')&&uid!==signedPlayer(b.player))fail(403,'Account mismatch');
+  const id=await identify(rest,uid);
+  if(!id)fail(401,'Not linked');
+  p=await get(id);
+  if(!p)fail(401,'Unknown player')
+ }else{
  let m=(auth||'').match(/^Bearer ([a-f0-9]{32})\.([a-f0-9]{64})$/);
  if(!m)fail(401,'Unauthorized');
- const p=await get(m[1]);
+ p=await get(m[1]);
  if(!p||!timingSafeEqual(Buffer.from(p.token_hash),Buffer.from(hash(m[2]))))fail(401,'Unauthorized');
+  if(post&&path==='/pikabu/link'){
+   const uid=signedPlayer(b.player);
+   if(!p.save||await identify(rest,uid,'link',p.id)!==p.id)fail(409,'Profile conflict');
+   return {linked:true,...data(p)}
+  }
+ }
  const s=p.season??={};s.active=date();
  if(post&&(path==='/pikabu/status'||path==='/pikabu/claim'))return pikabu(path,p,b,rest);
  if(path==='/shop'&&!post||path==='/shop/order'&&post)return store(path,p,b,rest);
